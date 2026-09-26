@@ -1,0 +1,27 @@
+name = "darfinwatch-signaling"
+main = "src/index.ts"
+compatibility_date = "2024-09-01"
+
+[durable_objects]
+bindings = [
+  { name = "ROOM", class_name = "RoomDurableObject" }
+]
+
+[[migrations]]
+tag = "v1"
+new_classes = ["RoomDurableObject"]
+
+# Optional: D1 database for room metadata
+# [[d1_databases]]
+# binding = "DB"
+# database_name = "darfinwatch"
+# database_id = "your-d1-database-id"
+
+# Optional: R2 for storage
+# [[r2_buckets]]
+# binding = "STORAGE"
+# bucket_name = "darfinwatch-storage"
+
+[vars]
+CORS_ORIGIN = "*"
+MAX_PEERS_PER_ROOM = "10"
