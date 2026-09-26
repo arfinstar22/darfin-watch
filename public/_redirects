@@ -1,0 +1,2 @@
+/room/demo  /room/demo  200
+/room/*     /room/demo  200
