@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useCallback, useRef, useEffect } from 'react';
-import type { Peer, ChatMessage, Reaction, Achievement, RoomTheme, SignalingMessage, PeerStats, VibeVote, SceneRating, SpinWheelResult } from '@/lib/types';
+import type { Peer, ChatMessage, Reaction, Achievement, RoomTheme, SignalingMessage, PeerStats, VibeVote, SceneRating, SpinWheelResult, RoomState } from '@/lib/types';
 import { ACHIEVEMENTS, SPIN_CHALLENGES, QUICK_REACTIONS } from '@/lib/types';
 import { WebRTCManager } from '@/lib/webrtc';
 import { SignalingClient, DemoSignalingClient, type ISignalingClient } from '@/lib/signaling';
@@ -216,6 +216,50 @@ export function useRoom(): RoomHook {
         break;
       }
 
+      case 'room-state':
+      case 'peer-list': {
+        const payload = (msg.type === 'room-state' ? (msg.payload as { peers?: Array<{ id: string; name: string; isHost?: boolean }> })?.peers : msg.payload) as Array<{ id: string; name: string; isHost?: boolean }>;
+        if (Array.isArray(payload)) {
+          setPeers(prev => {
+            const map = new Map<string, Peer>();
+            if (localPeerRef.current) {
+              map.set(localPeerRef.current.id, localPeerRef.current);
+            }
+            prev.forEach(p => map.set(p.id, p));
+            payload.forEach(item => {
+              if (item.id === localPeerRef.current?.id) return;
+              if (!map.has(item.id)) {
+                map.set(item.id, {
+                  id: item.id,
+                  name: item.name || 'Guest',
+                  avatar: item.name || 'Guest',
+                  isHost: !!item.isHost,
+                  isMuted: false,
+                  joinedAt: Date.now(),
+                  achievements: [],
+                  stats: { messageCount: 0, reactionCount: 0, laughCount: 0, spoilerCount: 0, silentMinutes: 0, sceneRatings: [] },
+                });
+              } else {
+                const existing = map.get(item.id)!;
+                if (item.name && item.name !== 'Guest') existing.name = item.name;
+                if (typeof item.isHost === 'boolean') existing.isHost = item.isHost;
+              }
+            });
+            return Array.from(map.values());
+          });
+
+          // If we have screen capture active or are host, initiate WebRTC offer to discovered peers
+          if (localStreamRef.current || isHostRef.current) {
+            payload.forEach(item => {
+              if (item.id !== localPeerRef.current?.id) {
+                rtcRef.current?.createOffer(item.id);
+              }
+            });
+          }
+        }
+        break;
+      }
+
       case 'chat': {
         const payload = msg.payload as ChatMessage;
         setMessages(prev => [...prev, payload]);
@@ -331,7 +375,13 @@ export function useRoom(): RoomHook {
       },
       onClose: () => setIsConnected(false),
       onError: () => {},
-      onRoomState: () => {},
+      onRoomState: (state: RoomState, serverPeers: Peer[]) => {
+        handleDataMessage({
+          type: 'room-state',
+          from: 'server',
+          payload: { room: state, peers: serverPeers },
+        });
+      },
     };
 
     const signalingUrl = process.env.NEXT_PUBLIC_SIGNALING_URL;
@@ -340,6 +390,8 @@ export function useRoom(): RoomHook {
           url: signalingUrl,
           roomId,
           peerId,
+          name,
+          isHost: initialIsHost,
           handlers: signalingHandlers,
         })
       : new DemoSignalingClient({

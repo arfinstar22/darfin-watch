@@ -23,23 +23,34 @@ export class SignalingClient implements ISignalingClient {
   private url: string;
   private roomId: string;
   private peerId: string;
+  private name: string;
+  private isHost: boolean;
 
   constructor(config: {
     url: string;
     roomId: string;
     peerId: string;
+    name?: string;
+    isHost?: boolean;
     handlers: SignalingEventHandler;
   }) {
     this.url = config.url;
     this.roomId = config.roomId;
     this.peerId = config.peerId;
+    this.name = config.name || 'Guest';
+    this.isHost = !!config.isHost;
     this.handlers = config.handlers;
   }
 
   connect(): void {
     this.isIntentionalClose = false;
     try {
-      this.ws = new WebSocket(`${this.url}/room/${this.roomId}?peerId=${this.peerId}`);
+      const q = new URLSearchParams({
+        peerId: this.peerId,
+        name: this.name,
+        isHost: this.isHost ? '1' : '0',
+      });
+      this.ws = new WebSocket(`${this.url}/room/${this.roomId}?${q.toString()}`);
       this.ws.onopen = () => this.handlers.onOpen();
       this.ws.onclose = () => {
         this.handlers.onClose();

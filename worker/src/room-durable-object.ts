@@ -47,20 +47,15 @@ export class RoomDurableObject {
 
     const peerId = url.searchParams.get('peerId') || crypto.randomUUID();
     const peerName = url.searchParams.get('name') || 'Guest';
-    const password = url.searchParams.get('password') || '';
-
-    // Password check
-    if (this.config.password && password !== this.config.password) {
-      return new Response('Invalid password', { status: 403 });
-    }
+    const isHostParam = url.searchParams.get('isHost') === '1' || url.searchParams.get('isHost') === 'true';
 
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
 
-    const isHost = this.sessions.size === 0;
-    if (isHost) {
+    const isHost = this.sessions.size === 0 || isHostParam;
+    if (isHost && !this.config.hostId) {
       this.config.hostId = peerId;
-      this.config.password = url.searchParams.get('roomPassword') || undefined;
+      this.config.password = url.searchParams.get('password') || undefined;
     }
 
     const session: PeerSession = {
@@ -72,7 +67,18 @@ export class RoomDurableObject {
       joinedAt: Date.now(),
     };
 
-    this.state.acceptWebSocket(server);
+    // Support both standard Worker WebSocket and Hibernation API
+    try {
+      server.accept();
+    } catch {
+      // server.accept() might throw if already accepted or in hibernated state
+    }
+    try {
+      this.state.acceptWebSocket(server);
+    } catch {
+      // ignore if hibernation is unavailable
+    }
+
     this.sessions.set(peerId, session);
 
     server.addEventListener('message', (event) => {
@@ -83,118 +89,125 @@ export class RoomDurableObject {
     });
 
     server.addEventListener('close', () => {
-      this.sessions.delete(peerId);
-      this.broadcastPeerList();
-      this.broadcast({ type: 'leave', from: peerId, payload: { peerId, name: peerName } });
-
-      // Transfer host if host leaves
-      if (peerId === this.config.hostId && this.sessions.size > 0) {
-        const newHost = this.sessions.values().next().value;
-        if (newHost) {
-          newHost.isHost = true;
-          this.config.hostId = newHost.id;
-          this.broadcast({ type: 'transfer-host', from: 'system', payload: { newHostId: newHost.id } });
-        }
-      }
+      this.handleClose(peerId, peerName);
     });
 
-    // Send initial state
-    server.send(JSON.stringify({
-      type: 'room-state',
-      payload: {
-        room: { id: url.pathname.split('/').pop(), hostId: this.config.hostId },
-        peers: Array.from(this.sessions.values()).map(s => ({
-          id: s.id, name: s.name, isHost: s.isHost, joinedAt: s.joinedAt,
-        })),
-        yourId: peerId,
-        isHost,
-      },
-    }));
+    // Send initial room state to new peer
+    try {
+      server.send(JSON.stringify({
+        type: 'room-state',
+        payload: {
+          room: { id: url.pathname.split('/').pop(), hostId: this.config.hostId },
+          peers: Array.from(this.sessions.values()).map(s => ({
+            id: s.id, name: s.name, isHost: s.isHost, joinedAt: s.joinedAt,
+          })),
+          yourId: peerId,
+          isHost,
+        },
+      }));
+    } catch {}
 
-    // Notify others
+    // Notify other peers in the room
     this.broadcast({ type: 'join', from: peerId, payload: { peerId, name: peerName, isHost } }, peerId);
     this.broadcastPeerList();
 
     return new Response(null, { status: 101, webSocket: client });
   }
 
+  // Cloudflare Workers Hibernation API callbacks
+  async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    try {
+      const data = typeof message === 'string' ? message : new TextDecoder().decode(message);
+      const msg = JSON.parse(data);
+      let fromId = msg.from;
+      if (!fromId) {
+        for (const [id, s] of this.sessions.entries()) {
+          if (s.ws === ws) { fromId = id; break; }
+        }
+      }
+      if (fromId) {
+        this.handleMessage(fromId, msg);
+      }
+    } catch {}
+  }
+
+  async webSocketClose(ws: WebSocket): Promise<void> {
+    for (const [id, s] of this.sessions.entries()) {
+      if (s.ws === ws) {
+        this.handleClose(id, s.name);
+        break;
+      }
+    }
+  }
+
+  private handleClose(peerId: string, peerName: string): void {
+    this.sessions.delete(peerId);
+    this.broadcastPeerList();
+    this.broadcast({ type: 'leave', from: peerId, payload: { peerId, name: peerName } });
+
+    // Transfer host if host leaves
+    if (peerId === this.config.hostId && this.sessions.size > 0) {
+      const newHost = this.sessions.values().next().value;
+      if (newHost) {
+        newHost.isHost = true;
+        this.config.hostId = newHost.id;
+        this.broadcast({ type: 'transfer-host', from: 'system', payload: { newHostId: newHost.id } });
+      }
+    }
+  }
+
   private handleMessage(fromId: string, msg: Record<string, unknown>): void {
     const target = msg.to as string | undefined;
 
-    switch (msg.type) {
-      case 'offer':
-      case 'answer':
-      case 'ice-candidate':
-        if (target) this.sendTo(target, { ...msg, from: fromId });
-        break;
-
-      case 'chat':
-      case 'reaction':
-      case 'sync':
-      case 'soundboard':
-      case 'bioskop':
-      case 'intermission':
-      case 'vibe-vote':
-      case 'scene-rating':
-      case 'spin-wheel':
-        this.broadcast({ ...msg, from: fromId }, fromId);
-        break;
-
-      case 'kick': {
-        const sender = this.sessions.get(fromId);
-        if (sender?.isHost) {
-          const targetId = (msg.payload as { peerId: string }).peerId;
-          const target = this.sessions.get(targetId);
-          if (target) {
-            target.ws.send(JSON.stringify({ type: 'kick', from: fromId, payload: msg.payload }));
-            target.ws.close(1000, 'Kicked by host');
-            this.sessions.delete(targetId);
-            this.broadcastPeerList();
-          }
-        }
-        break;
+    // Update session info on join announcement
+    if (msg.type === 'join') {
+      const payload = msg.payload as { name?: string; isHost?: boolean } | undefined;
+      const session = this.sessions.get(fromId);
+      if (session && payload) {
+        if (payload.name) session.name = payload.name;
+        if (typeof payload.isHost === 'boolean') session.isHost = payload.isHost;
       }
-
-      case 'mute': {
-        const sender = this.sessions.get(fromId);
-        if (sender?.isHost) this.broadcast({ ...msg, from: fromId });
-        break;
-      }
-
-      case 'transfer-host': {
-        const sender = this.sessions.get(fromId);
-        if (sender?.isHost) {
-          const newHostId = (msg.payload as { newHostId: string }).newHostId;
-          sender.isHost = false;
-          const newHost = this.sessions.get(newHostId);
-          if (newHost) {
-            newHost.isHost = true;
-            this.config.hostId = newHostId;
-            this.broadcast({ type: 'transfer-host', from: fromId, payload: { newHostId } });
-            this.broadcastPeerList();
-          }
-        }
-        break;
-      }
-
-      default:
-        break;
+      this.broadcast({ ...msg, from: fromId }, fromId);
+      this.broadcastPeerList();
+      return;
     }
+
+    if (msg.type === 'peer-announce') {
+      const payload = msg.payload as { name?: string; isHost?: boolean } | undefined;
+      const session = this.sessions.get(fromId);
+      if (session && payload) {
+        if (payload.name) session.name = payload.name;
+        if (typeof payload.isHost === 'boolean') session.isHost = payload.isHost;
+      }
+    }
+
+    // Direct routing if target is specified (offer, answer, ice-candidate, peer-announce, etc.)
+    if (target) {
+      this.sendTo(target, { ...msg, from: fromId });
+      return;
+    }
+
+    // Broadcast to everyone else in the room (chat, reaction, soundboard, sync, etc.)
+    this.broadcast({ ...msg, from: fromId }, fromId);
   }
 
   private broadcast(msg: Record<string, unknown>, excludeId?: string): void {
     const data = JSON.stringify(msg);
     this.sessions.forEach((session) => {
-      if (session.id !== excludeId && session.ws.readyState === WebSocket.OPEN) {
-        session.ws.send(data);
+      if (session.id !== excludeId) {
+        try {
+          session.ws.send(data);
+        } catch { /* ignore closed */ }
       }
     });
   }
 
   private sendTo(peerId: string, msg: Record<string, unknown>): void {
     const session = this.sessions.get(peerId);
-    if (session?.ws.readyState === WebSocket.OPEN) {
-      session.ws.send(JSON.stringify(msg));
+    if (session) {
+      try {
+        session.ws.send(JSON.stringify(msg));
+      } catch { /* ignore closed */ }
     }
   }
 
