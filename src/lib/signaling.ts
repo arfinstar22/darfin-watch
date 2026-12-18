@@ -5,7 +5,7 @@ export type SignalingEventHandler = {
   onOpen: () => void;
   onClose: () => void;
   onError: (error: Event) => void;
-  onRoomState: (state: RoomState, peers: Peer[]) => void;
+  onRoomState: (state: RoomState, peers: Peer[], self?: { peerId: string; isHost: boolean; hasPassword: boolean }) => void;
 };
 
 export interface ISignalingClient {
@@ -73,7 +73,11 @@ export class SignalingClient implements ISignalingClient {
             this.isIntentionalClose = true;
           }
           if (msg.type === 'room-state') {
-            this.handlers.onRoomState(msg.payload.room, msg.payload.peers);
+            this.handlers.onRoomState(msg.payload.room, msg.payload.peers, {
+              peerId: msg.payload.yourId,
+              isHost: !!msg.payload.isHost,
+              hasPassword: !!msg.payload.hasPassword,
+            });
           } else {
             this.handlers.onMessage(msg as SignalingMessage);
           }

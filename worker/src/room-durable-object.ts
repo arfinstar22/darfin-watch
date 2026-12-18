@@ -12,15 +12,39 @@ interface PeerSession {
 interface RoomConfig {
   hostId?: string;
   maxPeers: number;
+  passwordHash?: string;
+}
+
+interface StoredConfig {
+  hostId?: string;
+  passwordHash?: string;
 }
 
 export class RoomDurableObject {
   private sessions = new Map<string, PeerSession>();
   private config: RoomConfig = { maxPeers: 10 };
   private state: DurableObjectState;
+  private roomId = '';
 
   constructor(state: DurableObjectState) {
     this.state = state;
+    this.state.blockConcurrencyWhile(async () => {
+      const stored = await this.state.storage.get<StoredConfig>('room-config');
+      if (stored) {
+        this.config.hostId = stored.hostId;
+        this.config.passwordHash = stored.passwordHash;
+      }
+    });
+  }
+
+  private persistConfig(): void {
+    const value: StoredConfig = { hostId: this.config.hostId, passwordHash: this.config.passwordHash };
+    this.state.storage.put('room-config', value).catch(() => {});
+  }
+
+  private async hashPassword(password: string): Promise<string> {
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(password));
+    return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -47,10 +71,24 @@ export class RoomDurableObject {
 
     const peerId = url.searchParams.get('peerId') || crypto.randomUUID();
     const peerName = (url.searchParams.get('name') || 'Guest').slice(0, 40);
+    const roomId = url.pathname.split('/').pop() || '';
+    this.roomId = roomId;
 
     // A peer id identifies one connection; a duplicate would overwrite the session.
     if (this.sessions.has(peerId)) {
       return new Response('Peer id already in use', { status: 409 });
+    }
+
+    // The first host sets the room password; every later peer must match it.
+    const password = url.searchParams.get('password') || '';
+    let rejectReason: string | null = null;
+    if (this.config.passwordHash) {
+      if ((await this.hashPassword(password)) !== this.config.passwordHash) {
+        rejectReason = 'PIN room salah atau kosong!';
+      }
+    } else if (password && this.sessions.size === 0) {
+      this.config.passwordHash = await this.hashPassword(password);
+      this.persistConfig();
     }
 
     const pair = new WebSocketPair();
@@ -60,6 +98,7 @@ export class RoomDurableObject {
     const isHost = this.sessions.size === 0;
     if (isHost) {
       this.config.hostId = peerId;
+      this.persistConfig();
     }
 
     const session: PeerSession = {
@@ -95,22 +134,28 @@ export class RoomDurableObject {
       this.handleClose(peerId, peerName);
     });
 
-    // Send initial room state to new peer
-    try {
-      server.send(JSON.stringify({
-        type: 'room-state',
-        payload: {
-          room: { id: url.pathname.split('/').pop(), hostId: this.config.hostId },
-          peers: Array.from(this.sessions.values()).map(s => ({
-            id: s.id, name: s.name, isHost: s.isHost, joinedAt: s.joinedAt,
-          })),
-          yourId: peerId,
-          isHost,
-        },
-      }));
-    } catch {}
+    if (rejectReason) {
+      this.sessions.delete(peerId);
+      try {
+        server.send(JSON.stringify({ type: 'reject', payload: { reason: rejectReason } }));
+        server.close(4001, 'rejected');
+      } catch { /* socket already gone */ }
+      return new Response(null, { status: 101, webSocket: client });
+    }
 
-    // Notify other peers in the room
+    // Guests wait for the host: no peer list, no media signaling yet.
+    if (!isHost) {
+      try {
+        server.send(JSON.stringify({ type: 'waiting', payload: { hostId: this.config.hostId } }));
+      } catch {}
+      this.sendTo(this.config.hostId || '', {
+        type: 'waiting-peer',
+        payload: { peer: this.peerInfo(session) },
+      });
+      return new Response(null, { status: 101, webSocket: client });
+    }
+
+    this.sendRoomState(session);
     this.broadcast({ type: 'join', from: peerId, payload: { peerId, name: peerName, isHost } }, peerId);
     this.broadcastPeerList();
 
@@ -128,6 +173,7 @@ export class RoomDurableObject {
 
   private handleClientMessage(session: PeerSession | undefined, raw: string | ArrayBuffer): void {
     if (!session) return;
+    if (!session.approved && !session.isHost) return;
     const data = typeof raw === 'string' ? raw : new TextDecoder().decode(raw);
     const size = typeof raw === 'string' ? raw.length : raw.byteLength;
     if (size > 256_000) return; // cap: SDP/ICE fit easily, huge payloads do not
@@ -157,20 +203,43 @@ export class RoomDurableObject {
   }
 
   private handleClose(peerId: string, peerName: string): void {
+    const session = this.sessions.get(peerId);
     this.sessions.delete(peerId);
+    if (!session) return;
+
+    if (!session.approved) {
+      this.sendTo(this.config.hostId || '', { type: 'waiting-peer-remove', payload: { peerId } }, true);
+      return;
+    }
+
     this.broadcastPeerList();
     this.broadcast({ type: 'leave', from: peerId, payload: { peerId, name: peerName } });
 
-    // Transfer host if host leaves
+    // Transfer host to an approved peer if host leaves
     if (peerId === this.config.hostId && this.sessions.size > 0) {
-      const newHost = this.sessions.values().next().value;
+      const newHost = Array.from(this.sessions.values()).find(s => s.approved);
       if (newHost) {
         newHost.isHost = true;
         this.config.hostId = newHost.id;
+        this.persistConfig();
         this.broadcast({ type: 'transfer-host', from: 'system', payload: { newHostId: newHost.id } });
+        this.broadcastPeerList();
+      } else {
+        // Nobody can approve the waiting peers anymore: release them.
+        this.sessions.forEach(s => {
+          if (!s.approved) {
+            try {
+              s.ws.send(JSON.stringify({ type: 'reject', payload: { reason: 'Host keluar dari room.' } }));
+              s.ws.close(4001, 'host left');
+            } catch { /* already closed */ }
+          }
+        });
+        this.config.hostId = undefined;
+        this.persistConfig();
       }
     } else if (this.sessions.size === 0) {
       this.config.hostId = undefined;
+      this.persistConfig();
     }
   }
 
@@ -183,15 +252,42 @@ export class RoomDurableObject {
       return;
     }
 
+    if (msg.type === 'approve') {
+      const targetId = msg.to as string | undefined;
+      const waiting = targetId ? this.sessions.get(targetId) : undefined;
+      if (waiting && !waiting.approved) {
+        waiting.approved = true;
+        this.sendTo(waiting.id, { type: 'approved', payload: {} }, true);
+        this.sendRoomState(waiting);
+        this.broadcast({ type: 'join', from: waiting.id, payload: { peerId: waiting.id, name: waiting.name, isHost: false } }, waiting.id);
+        this.broadcastPeerList();
+        this.broadcast({ type: 'waiting-peer-remove', payload: { peerId: waiting.id } });
+      }
+      return;
+    }
+
+    if (msg.type === 'reject') {
+      const targetId = msg.to as string | undefined;
+      const waiting = targetId ? this.sessions.get(targetId) : undefined;
+      if (waiting && !waiting.approved) {
+        this.sendTo(waiting.id, { type: 'reject', payload: { reason: 'Host menolak permintaan masuk.' } }, true);
+        try { waiting.ws.close(4001, 'rejected'); } catch { /* already closed */ }
+        this.sessions.delete(waiting.id);
+        this.sendTo(this.config.hostId || '', { type: 'waiting-peer-remove', payload: { peerId: waiting.id } }, true);
+      }
+      return;
+    }
+
     if (msg.type === 'transfer-host') {
       const payload = msg.payload as { newHostId?: string } | undefined;
       const newHostId = payload?.newHostId;
-      if (fromId === this.config.hostId && newHostId && this.sessions.has(newHostId)) {
+      const target = newHostId ? this.sessions.get(newHostId) : undefined;
+      if (fromId === this.config.hostId && target && target.approved) {
         const oldHost = this.sessions.get(fromId);
-        const newHost = this.sessions.get(newHostId)!;
         if (oldHost) oldHost.isHost = false;
-        newHost.isHost = true;
+        target.isHost = true;
         this.config.hostId = newHostId;
+        this.persistConfig();
         this.broadcast({ type: 'transfer-host', from: 'system', payload: { newHostId } });
         this.broadcastPeerList();
       }
@@ -228,10 +324,32 @@ export class RoomDurableObject {
     this.broadcast({ ...msg, from: fromId }, fromId);
   }
 
+  private peerInfo(session: PeerSession): { id: string; name: string; isHost: boolean; joinedAt: number } {
+    return { id: session.id, name: session.name, isHost: session.isHost, joinedAt: session.joinedAt };
+  }
+
+  private sendRoomState(session: PeerSession): void {
+    const approved = Array.from(this.sessions.values()).filter(s => s.approved);
+    const waiting = Array.from(this.sessions.values()).filter(s => !s.approved);
+    try {
+      session.ws.send(JSON.stringify({
+        type: 'room-state',
+        payload: {
+          room: { id: this.roomId, hostId: this.config.hostId },
+          peers: approved.map(s => this.peerInfo(s)),
+          waiting: session.isHost ? waiting.map(s => this.peerInfo(s)) : [],
+          yourId: session.id,
+          isHost: session.isHost,
+          hasPassword: !!this.config.passwordHash,
+        },
+      }));
+    } catch { /* socket closed */ }
+  }
+
   private broadcast(msg: Record<string, unknown>, excludeId?: string): void {
     const data = JSON.stringify(msg);
     this.sessions.forEach((session) => {
-      if (session.id !== excludeId) {
+      if (session.id !== excludeId && session.approved) {
         try {
           session.ws.send(data);
         } catch { /* ignore closed */ }
@@ -239,19 +357,19 @@ export class RoomDurableObject {
     });
   }
 
-  private sendTo(peerId: string, msg: Record<string, unknown>): void {
+  private sendTo(peerId: string, msg: Record<string, unknown>, allowWaiting = false): void {
     const session = this.sessions.get(peerId);
-    if (session) {
-      try {
-        session.ws.send(JSON.stringify(msg));
-      } catch { /* ignore closed */ }
-    }
+    if (!session) return;
+    if (!allowWaiting && !session.approved && !session.isHost) return;
+    try {
+      session.ws.send(JSON.stringify(msg));
+    } catch { /* ignore closed */ }
   }
 
   private broadcastPeerList(): void {
-    const peers = Array.from(this.sessions.values()).map(s => ({
-      id: s.id, name: s.name, isHost: s.isHost, joinedAt: s.joinedAt,
-    }));
+    const peers = Array.from(this.sessions.values())
+      .filter(s => s.approved)
+      .map(s => this.peerInfo(s));
     this.broadcast({ type: 'peer-list', payload: peers });
   }
 }

@@ -17,6 +17,10 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     const origin = env.CORS_ORIGIN || '*';
+    const requestOrigin = request.headers.get('Origin');
+    if (origin !== '*' && requestOrigin && requestOrigin !== origin) {
+      return new Response('Origin not allowed', { status: 403 });
+    }
 
     if (request.method === 'OPTIONS') {
       return new Response(null, { headers: corsHeaders(origin) });

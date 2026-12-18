@@ -107,6 +107,7 @@ export default function LandingPage() {
   const [showJoin, setShowJoin] = useState(false);
   const [roomName, setRoomName] = useState('');
   const [userName, setUserName] = useState('');
+  const [roomPassword, setRoomPassword] = useState('');
   const [joinRoomId, setJoinRoomId] = useState('');
   const [joinName, setJoinName] = useState('');
   const [selectedTheme, setSelectedTheme] = useState<RoomTheme>('default');
@@ -129,6 +130,7 @@ export default function LandingPage() {
       theme: selectedTheme,
       host: '1',
     });
+    if (roomPassword.trim()) params.set('password', roomPassword.trim());
     router.push(`/room/${roomId}?${params}`);
   };
 
@@ -618,6 +620,24 @@ export default function LandingPage() {
                   value={roomName}
                   onChange={(e) => setRoomName(e.target.value)}
                   maxLength={40}
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="create-password"
+                  className="block text-xs font-semibold text-slate-300 mb-1.5"
+                >
+                  PIN Room <span className="text-slate-500">(opsional)</span>
+                </label>
+                <input
+                  id="create-password"
+                  type="password"
+                  className="w-full bg-[#151736] border border-purple-500/30 rounded-xl px-4 py-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-cyan-400 focus:ring-1 focus:ring-cyan-400 transition-all"
+                  placeholder="PIN untuk penonton"
+                  value={roomPassword}
+                  onChange={(e) => setRoomPassword(e.target.value)}
+                  maxLength={64}
                 />
               </div>
 

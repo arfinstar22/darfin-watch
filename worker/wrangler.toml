@@ -23,5 +23,5 @@ new_sqlite_classes = ["RoomDurableObject"]
 # bucket_name = "darfinwatch-storage"
 
 [vars]
-CORS_ORIGIN = "*"
+CORS_ORIGIN = "https://darfinwatch.pages.dev"
 MAX_PEERS_PER_ROOM = "10"

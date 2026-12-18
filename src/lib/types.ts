@@ -71,7 +71,8 @@ export interface SignalingMessage {
   type: 'offer' | 'answer' | 'ice-candidate' | 'join' | 'leave' | 'kick' | 'mute' | 'unmute' |
         'transfer-host' | 'approve' | 'reject' | 'chat' | 'reaction' | 'sync' |
         'soundboard' | 'vibe-vote' | 'scene-rating' | 'achievement' | 'bioskop' |
-        'intermission' | 'spin-wheel' | 'room-state' | 'peer-list' | 'waiting' | 'peer-announce' | 'mic-status' | 'room-theme' | 'stream-meta';
+        'intermission' | 'spin-wheel' | 'room-state' | 'peer-list' | 'waiting' | 'peer-announce' | 'mic-status' | 'room-theme' | 'stream-meta' |
+        'approved' | 'waiting-peer' | 'waiting-peer-remove';
   from: string;
   to?: string;
   payload: unknown;

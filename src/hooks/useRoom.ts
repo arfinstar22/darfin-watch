@@ -29,6 +29,7 @@ interface RoomHook {
   isMicOn: boolean;
   voiceStreams: Record<string, MediaStream>;
   joinError: string | null;
+  isWaiting: boolean;
   clearJoinError: () => void;
 
   // Actions
@@ -78,6 +79,7 @@ export function useRoom(): RoomHook {
   const [isMicOn, setIsMicOn] = useState(false);
   const [voiceStreams, setVoiceStreams] = useState<Record<string, MediaStream>>({});
   const [joinError, setJoinError] = useState<string | null>(null);
+  const [isWaiting, setIsWaiting] = useState(false);
 
   const isHostMutedRef = useRef(false);
   const roomThemeRef = useRef<RoomTheme>('default');
@@ -98,6 +100,7 @@ export function useRoom(): RoomHook {
   const isHostRef = useRef<boolean>(false);
   const localStreamRef = useRef<MediaStream | null>(null);
   const peersRef = useRef<Map<string, Peer>>(new Map());
+  const hostIdRef = useRef<string | undefined>(undefined);
 
   useEffect(() => { localPeerRef.current = localPeer; }, [localPeer]);
   useEffect(() => { isHostRef.current = isHost; }, [isHost]);
@@ -270,7 +273,39 @@ export function useRoom(): RoomHook {
 
       case 'room-state':
       case 'peer-list': {
-        const payload = (msg.type === 'room-state' ? (msg.payload as { peers?: Array<{ id: string; name: string; isHost?: boolean }> })?.peers : msg.payload) as Array<{ id: string; name: string; isHost?: boolean }>;
+        const isRoomState = msg.type === 'room-state';
+        const roomPayload = isRoomState
+          ? (msg.payload as {
+              peers?: Array<{ id: string; name: string; isHost?: boolean; joinedAt?: number }>;
+              waiting?: Array<{ id: string; name: string; isHost?: boolean; joinedAt?: number }>;
+              room?: { hostId?: string };
+              isHost?: boolean;
+            })
+          : null;
+
+        if (isRoomState) {
+          if (roomPayload?.room?.hostId !== undefined) hostIdRef.current = roomPayload.room.hostId;
+          if (typeof roomPayload?.isHost === 'boolean') {
+            const serverIsHost = roomPayload.isHost;
+            setIsHost(serverIsHost);
+            isHostRef.current = serverIsHost;
+            setLocalPeer(prev => (prev ? { ...prev, isHost: serverIsHost } : prev));
+          }
+          if (Array.isArray(roomPayload?.waiting)) {
+            setWaitingPeers(roomPayload.waiting.map(item => ({
+              id: item.id,
+              name: item.name || 'Teman',
+              avatar: item.name || 'Teman',
+              isHost: false,
+              isMuted: false,
+              joinedAt: item.joinedAt || Date.now(),
+              achievements: [],
+              stats: { messageCount: 0, reactionCount: 0, laughCount: 0, spoilerCount: 0, silentMinutes: 0, sceneRatings: [] },
+            })));
+          }
+        }
+
+        const payload = (isRoomState ? roomPayload?.peers : msg.payload) as Array<{ id: string; name: string; isHost?: boolean }> | undefined;
         if (Array.isArray(payload)) {
           payload.forEach(item => {
             if (item.id === localPeerRef.current?.id) return;
@@ -296,6 +331,9 @@ export function useRoom(): RoomHook {
           });
           setPeers(Array.from(peersRef.current.values()));
 
+          const hostPeer = Array.from(peersRef.current.values()).find(p => p.isHost);
+          if (hostPeer) hostIdRef.current = hostPeer.id;
+
           // If we have screen capture active or are host, initiate WebRTC offer to discovered peers
           if (localStreamRef.current || isHostRef.current) {
             payload.forEach(item => {
@@ -305,6 +343,40 @@ export function useRoom(): RoomHook {
             });
           }
         }
+        break;
+      }
+
+      case 'waiting': {
+        setIsWaiting(true);
+        break;
+      }
+
+      case 'approved': {
+        setIsWaiting(false);
+        addSystemMessage('✅ Host menyetujui kamu masuk. Selamat menonton!');
+        break;
+      }
+
+      case 'waiting-peer': {
+        const p = (msg.payload as { peer?: { id: string; name?: string; isHost?: boolean; joinedAt?: number } })?.peer;
+        if (p) {
+          setWaitingPeers(prev => prev.some(x => x.id === p.id) ? prev : [...prev, {
+            id: p.id,
+            name: p.name || 'Teman',
+            avatar: p.name || 'Teman',
+            isHost: false,
+            isMuted: false,
+            joinedAt: p.joinedAt || Date.now(),
+            achievements: [],
+            stats: { messageCount: 0, reactionCount: 0, laughCount: 0, spoilerCount: 0, silentMinutes: 0, sceneRatings: [] },
+          }]);
+        }
+        break;
+      }
+
+      case 'waiting-peer-remove': {
+        const peerId = (msg.payload as { peerId?: string })?.peerId;
+        if (peerId) setWaitingPeers(prev => prev.filter(p => p.id !== peerId));
         break;
       }
 
@@ -445,11 +517,17 @@ export function useRoom(): RoomHook {
       }
       case 'transfer-host': {
         const payload = msg.payload as { newHostId: string };
-        if (payload.newHostId === localPeerRef.current?.id) {
-          setIsHost(true);
-          isHostRef.current = true;
+        hostIdRef.current = payload.newHostId;
+        const iAmHost = payload.newHostId === localPeerRef.current?.id;
+        setIsHost(iAmHost);
+        isHostRef.current = iAmHost;
+        setLocalPeer(prev => (prev ? { ...prev, isHost: iAmHost } : prev));
+        setPeers(prev => prev.map(p => ({ ...p, isHost: p.id === payload.newHostId })));
+        if (iAmHost) {
           addSystemMessage('👑 Kamu sekarang menjadi Host!');
           playNotificationSound();
+        } else {
+          addSystemMessage('👑 Host dipindahkan ke peserta lain.');
         }
         break;
       }
@@ -472,7 +550,7 @@ export function useRoom(): RoomHook {
     }
   }, [addSystemMessage]);
 
-  const joinRoom = useCallback((roomId: string, name: string, _password = '', initialIsHost = false, initialTheme?: RoomTheme) => {
+  const joinRoom = useCallback((roomId: string, name: string, password = '', initialIsHost = false, initialTheme?: RoomTheme) => {
     setJoinError(null);
     if (initialTheme) {
       setRoomThemeState(initialTheme);
@@ -533,11 +611,11 @@ export function useRoom(): RoomHook {
       },
       onClose: () => setIsConnected(false),
       onError: () => {},
-      onRoomState: (state: RoomState, serverPeers: Peer[]) => {
+      onRoomState: (state: RoomState, serverPeers: Peer[], self?: { peerId: string; isHost: boolean; hasPassword: boolean }) => {
         handleDataMessage({
           type: 'room-state',
           from: 'server',
-          payload: { room: state, peers: serverPeers },
+          payload: { room: state, peers: serverPeers, isHost: self?.isHost, yourId: self?.peerId, hasPassword: self?.hasPassword },
         });
       },
     };
@@ -550,6 +628,7 @@ export function useRoom(): RoomHook {
           peerId,
           name,
           isHost: initialIsHost,
+          password: password || undefined,
           handlers: signalingHandlers,
         })
       : new DemoSignalingClient({
@@ -563,7 +642,12 @@ export function useRoom(): RoomHook {
 
     const rtc = new WebRTCManager({
       localId: peerId,
-      onTrack: (stream) => setRemoteStream(stream),
+      onTrack: (stream, fromPeerId) => {
+        // Only the server-designated host may take over the cinema screen.
+        // If no host id is known (demo signaling), accept the stream.
+        const hostId = hostIdRef.current;
+        if (!hostId || fromPeerId === hostId) setRemoteStream(stream);
+      },
       onVoiceTrack: (stream, fromPeerId) => {
         setVoiceStreams(prev => ({ ...prev, [fromPeerId]: stream }));
       },
@@ -594,6 +678,9 @@ export function useRoom(): RoomHook {
     setIsConnected(false);
     setIsMicOn(false);
     setVoiceStreams({});
+    setWaitingPeers([]);
+    setIsWaiting(false);
+    hostIdRef.current = undefined;
     peersRef.current.clear();
     setPeers([]);
     setMessages([]);
@@ -850,7 +937,7 @@ export function useRoom(): RoomHook {
     peers, messages, reactions, localPeer, isHost, isConnected,
     remoteStream, localStream, bioskopMode, intermission,
     vibeVotes, sceneRatings, spinResult, roomTheme, waitingPeers, isMuted, isHostMuted,
-    isMicOn, voiceStreams, joinError, clearJoinError,
+    isMicOn, voiceStreams, joinError, isWaiting, clearJoinError,
     joinRoom, leaveRoom, sendMessage, sendReaction, playSoundboard,
     startCapture, stopCapture, syncPlayback,
     kickPeer, mutePeer, unmutePeer, transferHost, approvePeer, rejectPeer,

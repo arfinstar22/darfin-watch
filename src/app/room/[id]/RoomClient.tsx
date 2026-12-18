@@ -159,6 +159,7 @@ function RoomPageInner() {
     return searchName || '';
   });
   const [nameValidationError, setNameValidationError] = useState<string | null>(null);
+  const [passwordInput, setPasswordInput] = useState(searchPassword);
 
   const room = useRoom();
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -416,12 +417,21 @@ function RoomPageInner() {
     }
   }, []);
 
+  // A rejected join returns to the name form with the reason.
+  useEffect(() => {
+    if (room.joinError) {
+      setHasEnteredName(false);
+      setNameValidationError(room.joinError);
+      room.clearJoinError();
+    }
+  }, [room.joinError, room.clearJoinError]);
+
   // Join room on mount ONLY IF host already entered a valid name on homepage
   useEffect(() => {
     if (hostInitialValid && searchName.trim()) {
       const val = validateDisplayName(searchName);
       if (val.isValid) {
-        room.joinRoom(roomId, val.cleanName, '', isHostParam, initialTheme);
+        room.joinRoom(roomId, val.cleanName, searchPassword, isHostParam, initialTheme);
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1125,6 +1135,28 @@ const checkIsMobile = () => {
         '--theme-accent': currentTheme.colors.accent,
       } as React.CSSProperties}
     >
+      {/* Waiting room: the host must approve this peer before it joins */}
+      {room.isWaiting && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/85 backdrop-blur-md p-6">
+          <div className="w-full max-w-sm rounded-2xl border border-purple-500/40 bg-[#0e1026] p-6 text-center shadow-2xl">
+            <div className="text-4xl mb-3 animate-pulse">⏳</div>
+            <h2 className="text-lg font-black text-white mb-1">Menunggu Persetujuan Host</h2>
+            <p className="text-xs text-slate-400 mb-5 leading-relaxed">
+              Kamu sudah masuk antrean. Host akan menyetujui permintaanmu sebentar lagi.
+            </p>
+            <button
+              onClick={() => {
+                room.leaveRoom();
+                setHasEnteredName(false);
+              }}
+              className="px-4 py-2 rounded-xl border border-slate-600 text-xs font-semibold text-slate-300 hover:text-white hover:border-slate-400 transition-all"
+            >
+              Batalkan
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Bioskop Dim Mode Overlay */}
       {room.bioskopMode && <div className="bioskop-overlay" />}
 
@@ -1911,7 +1943,7 @@ const checkIsMobile = () => {
                   localStorage.setItem('darfinwatch_user_name', val.cleanName);
                 }
                 setHasEnteredName(true);
-                room.joinRoom(roomId, val.cleanName, '', false, initialTheme);
+                room.joinRoom(roomId, val.cleanName, passwordInput, false, initialTheme);
               }}
               className="space-y-4"
             >
@@ -1940,6 +1972,21 @@ const checkIsMobile = () => {
                 <p className="text-[11px] text-slate-400 mt-1.5">
                   💡 Hanya huruf dan spasi (min 2 karakter). Tanpa simbol (*, @, $, #) dan tanpa kata kasar.
                 </p>
+              </div>
+
+              <div>
+                <label htmlFor="join-password-input" className="block text-xs font-semibold text-slate-300 mb-1.5">
+                  PIN Room <span className="text-slate-500">(opsional)</span>
+                </label>
+                <input
+                  id="join-password-input"
+                  type="password"
+                  value={passwordInput}
+                  onChange={(e) => setPasswordInput(e.target.value)}
+                  placeholder="Isi jika room memakai PIN"
+                  maxLength={64}
+                  className="w-full bg-[#151736] border border-purple-500/30 rounded-xl px-4 py-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-cyan-400 focus:ring-1 focus:ring-cyan-400 transition-all font-medium"
+                />
               </div>
 
               <button
