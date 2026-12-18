@@ -5,6 +5,8 @@ interface PeerSession {
   isHost: boolean;
   approved: boolean;
   joinedAt: number;
+  msgWindowStart: number;
+  msgWindowCount: number;
 }
 
 interface RoomConfig {
@@ -44,14 +46,19 @@ export class RoomDurableObject {
     }
 
     const peerId = url.searchParams.get('peerId') || crypto.randomUUID();
-    const peerName = url.searchParams.get('name') || 'Guest';
-    const isHostParam = url.searchParams.get('isHost') === '1' || url.searchParams.get('isHost') === 'true';
+    const peerName = (url.searchParams.get('name') || 'Guest').slice(0, 40);
+
+    // A peer id identifies one connection; a duplicate would overwrite the session.
+    if (this.sessions.has(peerId)) {
+      return new Response('Peer id already in use', { status: 409 });
+    }
 
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
 
-    const isHost = this.sessions.size === 0 || isHostParam;
-    if (isHost && !this.config.hostId) {
+    // Only the first peer is host. A client cannot claim host once one exists.
+    const isHost = this.sessions.size === 0;
+    if (isHost) {
       this.config.hostId = peerId;
     }
 
@@ -62,6 +69,8 @@ export class RoomDurableObject {
       isHost,
       approved: isHost,
       joinedAt: Date.now(),
+      msgWindowStart: Date.now(),
+      msgWindowCount: 0,
     };
 
     // Support both standard Worker WebSocket and Hibernation API
@@ -79,10 +88,7 @@ export class RoomDurableObject {
     this.sessions.set(peerId, session);
 
     server.addEventListener('message', (event) => {
-      try {
-        const msg = JSON.parse(event.data as string);
-        this.handleMessage(peerId, msg);
-      } catch { /* ignore */ }
+      this.handleClientMessage(this.sessions.get(peerId), event.data as string | ArrayBuffer);
     });
 
     server.addEventListener('close', () => {
@@ -113,19 +119,32 @@ export class RoomDurableObject {
 
   // Cloudflare Workers Hibernation API callbacks
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    let session: PeerSession | undefined;
+    for (const s of this.sessions.values()) {
+      if (s.ws === ws) { session = s; break; }
+    }
+    this.handleClientMessage(session, message);
+  }
+
+  private handleClientMessage(session: PeerSession | undefined, raw: string | ArrayBuffer): void {
+    if (!session) return;
+    const data = typeof raw === 'string' ? raw : new TextDecoder().decode(raw);
+    const size = typeof raw === 'string' ? raw.length : raw.byteLength;
+    if (size > 256_000) return; // cap: SDP/ICE fit easily, huge payloads do not
+
+    const now = Date.now();
+    if (now - session.msgWindowStart > 1000) {
+      session.msgWindowStart = now;
+      session.msgWindowCount = 0;
+    }
+    if (++session.msgWindowCount > 200) return; // simple flood guard
+
     try {
-      const data = typeof message === 'string' ? message : new TextDecoder().decode(message);
       const msg = JSON.parse(data);
-      let fromId = msg.from;
-      if (!fromId) {
-        for (const [id, s] of this.sessions.entries()) {
-          if (s.ws === ws) { fromId = id; break; }
-        }
+      if (msg && typeof msg === 'object' && !Array.isArray(msg)) {
+        this.handleMessage(session.id, msg as Record<string, unknown>);
       }
-      if (fromId) {
-        this.handleMessage(fromId, msg);
-      }
-    } catch {}
+    } catch { /* ignore malformed */ }
   }
 
   async webSocketClose(ws: WebSocket): Promise<void> {
@@ -158,13 +177,33 @@ export class RoomDurableObject {
   private handleMessage(fromId: string, msg: Record<string, unknown>): void {
     const target = msg.to as string | undefined;
 
+    // Control messages are host-only; the client check alone is not a boundary.
+    const HOST_ONLY = new Set(['kick', 'mute', 'unmute', 'approve', 'reject', 'bioskop', 'intermission', 'sync']);
+    if (typeof msg.type === 'string' && HOST_ONLY.has(msg.type) && fromId !== this.config.hostId) {
+      return;
+    }
+
+    if (msg.type === 'transfer-host') {
+      const payload = msg.payload as { newHostId?: string } | undefined;
+      const newHostId = payload?.newHostId;
+      if (fromId === this.config.hostId && newHostId && this.sessions.has(newHostId)) {
+        const oldHost = this.sessions.get(fromId);
+        const newHost = this.sessions.get(newHostId)!;
+        if (oldHost) oldHost.isHost = false;
+        newHost.isHost = true;
+        this.config.hostId = newHostId;
+        this.broadcast({ type: 'transfer-host', from: 'system', payload: { newHostId } });
+        this.broadcastPeerList();
+      }
+      return;
+    }
+
     // Update session info on join announcement
     if (msg.type === 'join') {
       const payload = msg.payload as { name?: string; isHost?: boolean } | undefined;
       const session = this.sessions.get(fromId);
       if (session && payload) {
-        if (payload.name) session.name = payload.name;
-        if (typeof payload.isHost === 'boolean') session.isHost = payload.isHost;
+        if (payload.name) session.name = String(payload.name).slice(0, 40);
       }
       this.broadcast({ ...msg, from: fromId }, fromId);
       this.broadcastPeerList();
@@ -175,8 +214,7 @@ export class RoomDurableObject {
       const payload = msg.payload as { name?: string; isHost?: boolean } | undefined;
       const session = this.sessions.get(fromId);
       if (session && payload) {
-        if (payload.name) session.name = payload.name;
-        if (typeof payload.isHost === 'boolean') session.isHost = payload.isHost;
+        if (payload.name) session.name = String(payload.name).slice(0, 40);
       }
     }
 

@@ -182,6 +182,7 @@ function RoomPageInner() {
   const [hasRemoteAudioTrack, setHasRemoteAudioTrack] = useState(false);
   const [volumeBoost, setVolumeBoost] = useState<number>(200); // 200% default volume boost as requested
   const audioCtxRef = useRef<AudioContext | null>(null);
+  const volumeBoostRef = useRef(volumeBoost);
   const gainNodeRef = useRef<GainNode | null>(null);
   const sourceNodeRef = useRef<MediaStreamAudioSourceNode | null>(null);
   const boostedStreamRef = useRef<MediaStream | null>(null);
@@ -235,6 +236,7 @@ function RoomPageInner() {
 
   const handleVolumeChange = useCallback((newVol: number) => {
     setVolumeBoost(newVol);
+    volumeBoostRef.current = newVol;
     ensureAudioContextRunning();
     if (videoRef.current) {
       if (newVol === 0) {
@@ -295,10 +297,11 @@ function RoomPageInner() {
       gainNodeRef.current = gainNode;
 
       const compressor = audioCtx.createDynamicsCompressor();
-      compressor.threshold.setValueAtTime(-12, audioCtx.currentTime);
-      compressor.knee.setValueAtTime(30, audioCtx.currentTime);
-      compressor.ratio.setValueAtTime(12, audioCtx.currentTime);
-      compressor.attack.setValueAtTime(0.003, audioCtx.currentTime);
+      // Gentle limiter: keeps peaks in check without pumping the film audio.
+      compressor.threshold.setValueAtTime(-6, audioCtx.currentTime);
+      compressor.knee.setValueAtTime(6, audioCtx.currentTime);
+      compressor.ratio.setValueAtTime(4, audioCtx.currentTime);
+      compressor.attack.setValueAtTime(0.005, audioCtx.currentTime);
       compressor.release.setValueAtTime(0.25, audioCtx.currentTime);
 
       const destination = audioCtx.createMediaStreamDestination();
@@ -435,7 +438,7 @@ function RoomPageInner() {
       };
       updateAudioStatus();
 
-      const boosted = applyAudioBooster(stream, volumeBoost);
+      const boosted = applyAudioBooster(stream, volumeBoostRef.current);
       if (videoRef.current.srcObject !== boosted) {
         videoRef.current.srcObject = boosted;
       }
@@ -444,7 +447,7 @@ function RoomPageInner() {
       const handleTrackChange = () => {
         updateAudioStatus();
         if (videoRef.current && stream.getAudioTracks().length > 0) {
-          const reboosted = applyAudioBooster(stream, volumeBoost);
+          const reboosted = applyAudioBooster(stream, volumeBoostRef.current);
           if (videoRef.current.srcObject !== reboosted) {
             videoRef.current.srcObject = reboosted;
           }
@@ -484,7 +487,7 @@ function RoomPageInner() {
       setHasRemoteAudioTrack(false);
       setIsAutoplayBlocked(false);
     }
-  }, [room.remoteStream, room.localStream, isVideoMuted, applyAudioBooster, volumeBoost]);
+  }, [room.remoteStream, room.localStream, isVideoMuted, applyAudioBooster]);
 
   // Auto-scroll chat
   useEffect(() => {

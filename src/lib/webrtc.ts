@@ -70,6 +70,10 @@ export class WebRTCManager {
       }
       this.localStream = stream;
 
+      // Keep film audio unprocessed and prioritize smooth motion for video.
+      stream.getVideoTracks().forEach(t => { t.contentHint = 'motion'; });
+      stream.getAudioTracks().forEach(t => { t.contentHint = 'music'; });
+
       stream.getVideoTracks()[0]?.addEventListener('ended', () => {
         this.stopScreenCapture();
         onEnded?.();
@@ -170,7 +174,7 @@ export class WebRTCManager {
 
   // --- Peer Connection Handling ---
   private createPeerConnection(peerId: string): RTCPeerConnection {
-    const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+    const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS, iceCandidatePoolSize: 4, bundlePolicy: 'max-bundle' });
 
     pc.onicecandidate = (e) => {
       if (e.candidate) {
@@ -259,7 +263,9 @@ export class WebRTCManager {
 
     try {
       const offer = await pc.createOffer();
+      if (offer.sdp) offer.sdp = this.tuneSdp(offer.sdp);
       await pc.setLocalDescription(offer);
+      this.tuneSenders(pc, peerId);
       this.sendSignal({ type: 'offer', from: this.localId, to: peerId, payload: offer });
     } catch {
       // Retry once the current negotiation settles
@@ -279,7 +285,9 @@ export class WebRTCManager {
       await this.flushPendingCandidates(peerId, pc);
 
       const answer = await pc.createAnswer();
+      if (answer.sdp) answer.sdp = this.tuneSdp(answer.sdp);
       await pc.setLocalDescription(answer);
+      this.tuneSenders(pc, peerId);
       this.sendSignal({ type: 'answer', from: this.localId, to: peerId, payload: answer });
       if (this.pendingRenegotiation.delete(peerId)) {
         this.createOffer(peerId);
@@ -365,6 +373,38 @@ export class WebRTCManager {
     this.micSenders.delete(peerId);
     this.screenStreamIds.delete(peerId);
     this.pendingRenegotiation.delete(peerId);
+  }
+
+  private tuneSenders(pc: RTCPeerConnection, peerId: string): void {
+    const senders = this.screenSenders.get(peerId) || [];
+    senders.forEach(sender => {
+      const track = sender.track;
+      if (!track) return;
+      try {
+        const params = sender.getParameters();
+        if (!params.encodings || params.encodings.length === 0) params.encodings = [{}];
+        const peerCount = this.connections.size;
+        const videoCap = peerCount > 4 ? 800_000 : peerCount > 2 ? 1_500_000 : 2_500_000;
+        params.encodings.forEach(enc => {
+          enc.maxBitrate = track.kind === 'audio' ? 192000 : videoCap;
+        });
+        if (track.kind === 'video') params.degradationPreference = 'balanced';
+        sender.setParameters(params).catch(() => {});
+      } catch { /* sender not ready yet */ }
+    });
+  }
+
+  // Opus: stereo, in-band FEC and a higher average bitrate for film audio.
+  private tuneSdp(sdp: string): string {
+    return sdp.replace(/a=fmtp:(\d+) ([^\r\n]*minptime=[^\r\n]*)/g, (_match, pt: string, params: string) => {
+      let line = `a=fmtp:${pt} ${params}`;
+      line = line.replace(/\bstereo=\d/g, 'stereo=1').replace(/\bsprop-stereo=\d/g, 'sprop-stereo=1');
+      if (!/\bstereo=/.test(line)) line += ';stereo=1';
+      if (!/\bsprop-stereo=/.test(line)) line += ';sprop-stereo=1';
+      if (!/\bmaxaveragebitrate=/.test(line)) line += ';maxaveragebitrate=192000';
+      if (!/\bmaxplaybackrate=/.test(line)) line += ';maxplaybackrate=48000';
+      return line;
+    });
   }
 
   replaceTrack(newStream: MediaStream): void {
