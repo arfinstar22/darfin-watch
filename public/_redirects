@@ -1,2 +1,4 @@
-/room/demo  /room/demo  200
-/room/*     /room/demo  200
+/room/*  /room/demo/index.html  200
+/room/*  /room/demo/  200
+/room/*  /room/demo.html  200
+/room/*  /room/demo  200

@@ -2,8 +2,8 @@
 
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { generateRoomId } from '@/lib/utils';
-import { ROOM_THEMES } from '@/lib/types';
+import { generateRoomId, validateDisplayName } from '@/lib/utils';
+import { ROOM_THEMES, RoomTheme } from '@/lib/types';
 import { DarfinLogo } from '@/components/Logo';
 
 interface FeatureItem {
@@ -26,7 +26,7 @@ const FEATURES: FeatureItem[] = [
     icon: '🔗',
     tag: 'Instant Access',
     title: 'Room & Link Unik',
-    desc: 'Generate link room 8-karakter instan. Dilengkapi proteksi password opsional dan sistem waiting room yang aman.',
+    desc: 'Generate link room 8-karakter instan. Cukup bagikan link ke teman untuk langsung nonton bersama secara aman.',
     gradient: 'from-cyan-500/20 to-blue-500/10',
   },
   {
@@ -106,33 +106,37 @@ export default function LandingPage() {
   const [showCreate, setShowCreate] = useState(false);
   const [showJoin, setShowJoin] = useState(false);
   const [roomName, setRoomName] = useState('');
-  const [roomPassword, setRoomPassword] = useState('');
   const [userName, setUserName] = useState('');
   const [joinRoomId, setJoinRoomId] = useState('');
-  const [joinPassword, setJoinPassword] = useState('');
   const [joinName, setJoinName] = useState('');
+  const [selectedTheme, setSelectedTheme] = useState<RoomTheme>('default');
   const [showLegal, setShowLegal] = useState(false);
+  const [createNameError, setCreateNameError] = useState<string | null>(null);
+  const [joinNameError, setJoinNameError] = useState<string | null>(null);
 
   const handleCreate = () => {
-    if (!roomName.trim() || !userName.trim()) return;
+    if (!roomName.trim()) return;
+    const nameVal = validateDisplayName(userName);
+    if (!nameVal.isValid) {
+      setCreateNameError(nameVal.error || 'Nama tidak valid');
+      return;
+    }
+    setCreateNameError(null);
     const roomId = generateRoomId();
     const params = new URLSearchParams({
-      name: userName.trim(),
+      name: nameVal.cleanName,
       roomName: roomName.trim(),
-      password: roomPassword,
+      theme: selectedTheme,
       host: '1',
     });
     router.push(`/room/${roomId}?${params}`);
   };
 
   const handleJoin = () => {
-    if (!joinRoomId.trim() || !joinName.trim()) return;
+    if (!joinRoomId.trim()) return;
     const cleanId = joinRoomId.trim().replace(/^.*\/room\//, '').split('?')[0].trim();
-    const params = new URLSearchParams({
-      name: joinName.trim(),
-      password: joinPassword,
-    });
-    router.push(`/room/${cleanId}?${params}`);
+    if (!cleanId) return;
+    router.push(`/room/${cleanId}`);
   };
 
   return (
@@ -430,14 +434,24 @@ export default function LandingPage() {
 
           <div className="w-full grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 sm:gap-4">
             {ROOM_THEMES.map((theme) => (
-              <div
+              <button
                 key={theme.id}
-                className="p-4 rounded-2xl bg-[#0e0f26] border border-slate-800 text-center transition-all duration-200 hover:border-purple-400/50 hover:-translate-y-1"
-                style={{ borderColor: theme.colors.accent + '40' }}
+                type="button"
+                onClick={() => {
+                  setSelectedTheme(theme.id);
+                  setShowCreate(true);
+                }}
+                className={`group p-4 rounded-2xl border text-center transition-all duration-200 hover:-translate-y-1.5 cursor-pointer flex flex-col items-center justify-between ${
+                  selectedTheme === theme.id
+                    ? 'bg-purple-950/40 border-purple-400 shadow-[0_0_20px_rgba(168,85,247,0.35)]'
+                    : 'bg-[#0e0f26] hover:bg-[#151736] border-slate-800 hover:border-purple-400/50'
+                }`}
+                style={{ borderColor: selectedTheme === theme.id ? theme.colors.accent : theme.colors.accent + '40' }}
+                title={`Pilih tema ${theme.name} & buat room`}
               >
-                <div className="text-3xl mb-2">{theme.icon}</div>
+                <div className="text-3xl mb-2 group-hover:scale-115 transition-transform">{theme.icon}</div>
                 <div className="text-xs sm:text-sm font-bold text-white mb-2">{theme.name}</div>
-                <div className="flex gap-1.5 justify-center items-center">
+                <div className="flex gap-1.5 justify-center items-center mb-2">
                   <span
                     className="w-3.5 h-3.5 rounded-full border border-white/20 shadow-sm"
                     style={{ background: theme.colors.bg }}
@@ -449,7 +463,10 @@ export default function LandingPage() {
                     title="Accent Color"
                   />
                 </div>
-              </div>
+                <span className="text-[10px] font-bold text-purple-300 bg-purple-950/80 px-2 py-0.5 rounded-full border border-purple-500/40 group-hover:bg-purple-600 group-hover:text-white transition-colors">
+                  Pilih Tema ✨
+                </span>
+              </button>
             ))}
           </div>
         </section>
@@ -571,10 +588,19 @@ export default function LandingPage() {
                   className="w-full bg-[#151736] border border-purple-500/30 rounded-xl px-4 py-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-cyan-400 focus:ring-1 focus:ring-cyan-400 transition-all"
                   placeholder="Misal: Darfin"
                   value={userName}
-                  onChange={(e) => setUserName(e.target.value)}
-                  maxLength={20}
+                  onChange={(e) => {
+                    setUserName(e.target.value);
+                    if (createNameError) setCreateNameError(null);
+                  }}
+                  maxLength={25}
                   autoFocus
                 />
+                {createNameError && (
+                  <p className="text-xs text-rose-400 font-medium mt-1.5 flex items-center gap-1">
+                    <span>⚠️</span>
+                    <span>{createNameError}</span>
+                  </p>
+                )}
               </div>
 
               <div>
@@ -596,20 +622,26 @@ export default function LandingPage() {
               </div>
 
               <div>
-                <label
-                  htmlFor="create-pass"
-                  className="block text-xs font-semibold text-slate-300 mb-1.5"
-                >
-                  Password Room (Opsional)
+                <label className="block text-xs font-semibold text-slate-300 mb-2">
+                  🎨 Suasana / Tema Room
                 </label>
-                <input
-                  id="create-pass"
-                  type="password"
-                  className="w-full bg-[#151736] border border-purple-500/30 rounded-xl px-4 py-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-cyan-400 focus:ring-1 focus:ring-cyan-400 transition-all"
-                  placeholder="Kosongkan jika room terbuka"
-                  value={roomPassword}
-                  onChange={(e) => setRoomPassword(e.target.value)}
-                />
+                <div className="grid grid-cols-3 gap-2">
+                  {ROOM_THEMES.map((theme) => (
+                    <button
+                      key={theme.id}
+                      type="button"
+                      onClick={() => setSelectedTheme(theme.id)}
+                      className={`p-2 rounded-xl border text-center transition-all flex flex-col items-center gap-1 ${
+                        selectedTheme === theme.id
+                          ? 'bg-purple-900/60 border-purple-400 shadow-[0_0_15px_rgba(168,85,247,0.3)] ring-1 ring-purple-400'
+                          : 'bg-[#151736] border-slate-700/60 hover:border-slate-500 text-slate-300'
+                      }`}
+                    >
+                      <span className="text-xl">{theme.icon}</span>
+                      <span className="text-[11px] font-bold text-white truncate max-w-full">{theme.name}</span>
+                    </button>
+                  ))}
+                </div>
               </div>
 
               <button
@@ -653,26 +685,13 @@ export default function LandingPage() {
               </div>
             </div>
 
-            <div className="space-y-4">
-              <div>
-                <label
-                  htmlFor="join-name"
-                  className="block text-xs font-semibold text-slate-300 mb-1.5"
-                >
-                  Nama Tampilan Kamu <span className="text-rose-400">*</span>
-                </label>
-                <input
-                  id="join-name"
-                  type="text"
-                  className="w-full bg-[#151736] border border-cyan-500/30 rounded-xl px-4 py-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-cyan-400 focus:ring-1 focus:ring-cyan-400 transition-all"
-                  placeholder="Misal: Alex"
-                  value={joinName}
-                  onChange={(e) => setJoinName(e.target.value)}
-                  maxLength={20}
-                  autoFocus
-                />
-              </div>
-
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleJoin();
+              }}
+              className="space-y-4"
+            >
               <div>
                 <label
                   htmlFor="join-id"
@@ -683,39 +702,24 @@ export default function LandingPage() {
                 <input
                   id="join-id"
                   type="text"
-                  className="w-full bg-[#151736] border border-cyan-500/30 rounded-xl px-4 py-3 text-sm text-white placeholder-slate-500 font-mono uppercase focus:outline-none focus:border-cyan-400 focus:ring-1 focus:ring-cyan-400 transition-all"
+                  autoFocus
+                  required
+                  className="w-full bg-[#151736] border border-cyan-500/30 rounded-xl px-4 py-3 text-sm text-white placeholder-slate-500 font-mono uppercase focus:outline-none focus:border-cyan-400 focus:ring-1 focus:ring-cyan-400 transition-all font-semibold tracking-wider"
                   placeholder="Misal: a1b2c3d4"
                   value={joinRoomId}
                   onChange={(e) => setJoinRoomId(e.target.value)}
                 />
               </div>
 
-              <div>
-                <label
-                  htmlFor="join-pass"
-                  className="block text-xs font-semibold text-slate-300 mb-1.5"
-                >
-                  Password Room (Jika diminta)
-                </label>
-                <input
-                  id="join-pass"
-                  type="password"
-                  className="w-full bg-[#151736] border border-cyan-500/30 rounded-xl px-4 py-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-cyan-400 focus:ring-1 focus:ring-cyan-400 transition-all"
-                  placeholder="Masukkan password room"
-                  value={joinPassword}
-                  onChange={(e) => setJoinPassword(e.target.value)}
-                />
-              </div>
-
               <button
-                onClick={handleJoin}
-                disabled={!joinRoomId.trim() || !joinName.trim()}
-                className="touch-target w-full mt-2 py-3.5 rounded-xl font-bold text-sm sm:text-base text-white bg-gradient-to-r from-cyan-600 to-teal-600 hover:from-cyan-500 hover:to-teal-500 disabled:opacity-50 disabled:cursor-not-allowed shadow-[0_0_25px_rgba(6,182,212,0.35)] transition-all flex items-center justify-center gap-2"
+                type="submit"
+                disabled={!joinRoomId.trim()}
+                className="touch-target w-full mt-2 py-3.5 rounded-xl font-bold text-sm sm:text-base text-white bg-gradient-to-r from-cyan-600 to-teal-600 hover:from-cyan-500 hover:to-teal-500 disabled:opacity-50 disabled:cursor-not-allowed shadow-[0_0_25px_rgba(6,182,212,0.35)] transition-all flex items-center justify-center gap-2 active:scale-95"
               >
                 <span>🔗</span>
                 <span>Masuk ke Room</span>
               </button>
-            </div>
+            </form>
           </div>
         </div>
       )}

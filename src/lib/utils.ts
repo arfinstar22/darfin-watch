@@ -128,3 +128,102 @@ export function playNotificationSound(): void {
   osc.start();
   osc.stop(ctx.currentTime + 0.3);
 }
+
+export interface NameValidationResult {
+  isValid: boolean;
+  error?: string;
+  cleanName: string;
+}
+
+const PROFANITY_WORDS = [
+  'kontol', 'memek', 'anjing', 'babi', 'bangsat', 'bajingan', 'pantek',
+  'itil', 'peli', 'pepek', 'ngentot', 'jembut', 'tai', 'asu', 'tolol',
+  'goblok', 'idiot', 'bego', 'lonte', 'perek', 'kampret', 'ngewe',
+  'tetek', 'toket', 'titit', 'colay', 'coli', 'bokep', 'jablay',
+  'bencong', 'sange', 'bacot', 'kunyuk', 'pecun', 'fuck', 'shit',
+  'asshole', 'bitch', 'dick', 'pussy', 'cunt', 'bastard', 'cock',
+  'nude', 'porn', 'whore', 'slut', 'boobs'
+];
+
+export function validateDisplayName(rawName: string): NameValidationResult {
+  const cleanName = (rawName || '').trim();
+
+  if (!cleanName) {
+    return { isValid: false, error: 'Nama wajib diisi sebelum masuk ke room.', cleanName: '' };
+  }
+
+  if (cleanName.length < 2) {
+    return { isValid: false, error: 'Nama terlalu pendek, minimal 2 karakter.', cleanName };
+  }
+
+  if (cleanName.length > 25) {
+    return { isValid: false, error: 'Nama terlalu panjang, maksimal 25 karakter.', cleanName };
+  }
+
+  // Cannot be purely digits
+  if (/^\d+$/.test(cleanName)) {
+    return { isValid: false, error: 'Nama tidak boleh hanya berupa angka.', cleanName };
+  }
+
+  // Must contain at least 2 alphabet letters
+  const letterMatches = cleanName.match(/[a-zA-Z]/g);
+  if (!letterMatches || letterMatches.length < 2) {
+    return { isValid: false, error: 'Nama harus mengandung minimal 2 huruf.', cleanName };
+  }
+
+  // Absolutely NO symbols like *@$#%$#%$
+  // Only standard human name characters allowed: letters, numbers (if mixed with letters), spaces, single quote, and hyphen
+  if (/[^a-zA-Z0-9\s'-]/.test(cleanName)) {
+    return {
+      isValid: false,
+      error: 'Nama tidak boleh mengandung simbol (*, @, $, #, %, dsb). Gunakan huruf asli.',
+      cleanName,
+    };
+  }
+
+  // Check for repetitive character spam (e.g. "aaaaa", "zzzzz")
+  if (/(.)\1{3,}/i.test(cleanName.replace(/\s+/g, ''))) {
+    return {
+      isValid: false,
+      error: 'Nama tidak boleh berupa pengulangan huruf sembarang.',
+      cleanName,
+    };
+  }
+
+  // Check for common keyboard mash
+  const lowerNoSpace = cleanName.toLowerCase().replace(/[^a-z]/g, '');
+  const keyboardMashes = ['asdf', 'qwerty', 'zxcv', 'qwer', 'asdfgh', 'hjkl', 'yuiop'];
+  for (const mash of keyboardMashes) {
+    if (lowerNoSpace === mash || (lowerNoSpace.length <= 8 && lowerNoSpace.includes(mash))) {
+      return {
+        isValid: false,
+        error: 'Nama tidak boleh berupa ketikan acak / keyboard mash.',
+        cleanName,
+      };
+    }
+  }
+
+  // Profanity check with leetspeak normalization
+  const normalized = cleanName
+    .toLowerCase()
+    .replace(/0/g, 'o')
+    .replace(/1/g, 'i')
+    .replace(/3/g, 'e')
+    .replace(/4/g, 'a')
+    .replace(/5/g, 's')
+    .replace(/8/g, 'b')
+    .replace(/[^a-z]/g, '');
+
+  for (const badWord of PROFANITY_WORDS) {
+    if (normalized.includes(badWord)) {
+      return {
+        isValid: false,
+        error: 'Nama mengandung kata yang tidak sopan. Mohon gunakan nama yang baik.',
+        cleanName,
+      };
+    }
+  }
+
+  return { isValid: true, cleanName };
+}
+

@@ -2,7 +2,7 @@ export interface RoomState {
   id: string;
   name: string;
   hostId: string;
-  password: string;
+  password?: string;
   theme: RoomTheme;
   maxPeers: number;
   createdAt: number;
@@ -16,6 +16,8 @@ export interface Peer {
   avatar: string;
   isHost: boolean;
   isMuted: boolean;
+  micOn?: boolean;
+  isSpeaking?: boolean;
   joinedAt: number;
   achievements: Achievement[];
   stats: PeerStats;
@@ -66,10 +68,10 @@ export interface SyncCommand {
 }
 
 export interface SignalingMessage {
-  type: 'offer' | 'answer' | 'ice-candidate' | 'join' | 'leave' | 'kick' | 'mute' |
+  type: 'offer' | 'answer' | 'ice-candidate' | 'join' | 'leave' | 'kick' | 'mute' | 'unmute' |
         'transfer-host' | 'approve' | 'reject' | 'chat' | 'reaction' | 'sync' |
         'soundboard' | 'vibe-vote' | 'scene-rating' | 'achievement' | 'bioskop' |
-        'intermission' | 'spin-wheel' | 'room-state' | 'peer-list' | 'waiting' | 'peer-announce';
+        'intermission' | 'spin-wheel' | 'room-state' | 'peer-list' | 'waiting' | 'peer-announce' | 'mic-status' | 'room-theme' | 'stream-meta';
   from: string;
   to?: string;
   payload: unknown;

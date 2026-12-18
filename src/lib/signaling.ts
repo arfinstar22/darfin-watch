@@ -25,12 +25,14 @@ export class SignalingClient implements ISignalingClient {
   private peerId: string;
   private name: string;
   private isHost: boolean;
+  private password?: string;
 
   constructor(config: {
     url: string;
     roomId: string;
     peerId: string;
     name?: string;
+    password?: string;
     isHost?: boolean;
     handlers: SignalingEventHandler;
   }) {
@@ -38,6 +40,7 @@ export class SignalingClient implements ISignalingClient {
     this.roomId = config.roomId;
     this.peerId = config.peerId;
     this.name = config.name || 'Guest';
+    this.password = config.password;
     this.isHost = !!config.isHost;
     this.handlers = config.handlers;
   }
@@ -50,11 +53,15 @@ export class SignalingClient implements ISignalingClient {
         name: this.name,
         isHost: this.isHost ? '1' : '0',
       });
+      if (this.password) {
+        q.set('password', this.password);
+      }
       this.ws = new WebSocket(`${this.url}/room/${this.roomId}?${q.toString()}`);
       this.ws.onopen = () => this.handlers.onOpen();
-      this.ws.onclose = () => {
+      this.ws.onclose = (event: CloseEvent) => {
         this.handlers.onClose();
-        if (!this.isIntentionalClose) {
+        // Do not auto-reconnect if rejected by server (code 4001) or intentionally closed
+        if (!this.isIntentionalClose && event.code !== 4001) {
           this.scheduleReconnect();
         }
       };
@@ -62,6 +69,9 @@ export class SignalingClient implements ISignalingClient {
       this.ws.onmessage = (e) => {
         try {
           const msg = JSON.parse(e.data as string);
+          if (msg.type === 'reject') {
+            this.isIntentionalClose = true;
+          }
           if (msg.type === 'room-state') {
             this.handlers.onRoomState(msg.payload.room, msg.payload.peers);
           } else {

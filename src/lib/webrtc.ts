@@ -9,6 +9,7 @@ const ICE_SERVERS: RTCIceServer[] = [
 ];
 
 export type OnTrackCallback = (stream: MediaStream, peerId: string) => void;
+export type OnVoiceTrackCallback = (stream: MediaStream, peerId: string) => void;
 export type OnDataCallback = (data: SignalingMessage) => void;
 export type OnPeerDisconnect = (peerId: string) => void;
 
@@ -16,7 +17,15 @@ export class WebRTCManager {
   private connections = new Map<string, RTCPeerConnection>();
   private dataChannels = new Map<string, RTCDataChannel>();
   private localStream: MediaStream | null = null;
+  private localMicStream: MediaStream | null = null;
+  private screenSenders = new Map<string, RTCRtpSender[]>();
+  private micSenders = new Map<string, RTCRtpSender>();
+  private screenStreamIds = new Map<string, string>();
+  private pendingRenegotiation = new Set<string>();
+
+
   private onTrack: OnTrackCallback;
+  private onVoiceTrack?: OnVoiceTrackCallback;
   private onData: OnDataCallback;
   private onDisconnect: OnPeerDisconnect;
   private sendSignal: (msg: SignalingMessage) => void;
@@ -25,18 +34,21 @@ export class WebRTCManager {
   constructor(config: {
     localId: string;
     onTrack: OnTrackCallback;
+    onVoiceTrack?: OnVoiceTrackCallback;
     onData: OnDataCallback;
     onDisconnect: OnPeerDisconnect;
     sendSignal: (msg: SignalingMessage) => void;
   }) {
     this.localId = config.localId;
     this.onTrack = config.onTrack;
+    this.onVoiceTrack = config.onVoiceTrack;
     this.onData = config.onData;
     this.onDisconnect = config.onDisconnect;
     this.sendSignal = config.sendSignal;
   }
 
-  async startScreenCapture(onEnded?: () => void): Promise<MediaStream | null> {
+  // --- Screen Capture (Movie sharing) ---
+  async startScreenCapture(onEnded?: () => void): Promise<{ stream: MediaStream; hasAudio: boolean } | null> {
     try {
       let stream: MediaStream;
       try {
@@ -45,10 +57,16 @@ export class WebRTCManager {
           audio: true,
         });
       } catch {
-        // Fallback to video-only if audio constraint failed or unsupported
-        stream = await navigator.mediaDevices.getDisplayMedia({
-          video: true,
-        });
+        try {
+          stream = await navigator.mediaDevices.getDisplayMedia({
+            video: true,
+            audio: true,
+          });
+        } catch {
+          stream = await navigator.mediaDevices.getDisplayMedia({
+            video: true,
+          });
+        }
       }
       this.localStream = stream;
 
@@ -57,17 +75,100 @@ export class WebRTCManager {
         onEnded?.();
       });
 
-      return stream;
+      const hasAudio = stream.getAudioTracks().length > 0;
+      return { stream, hasAudio };
     } catch {
       return null;
     }
   }
 
+
   stopScreenCapture(): void {
     this.localStream?.getTracks().forEach(t => t.stop());
     this.localStream = null;
+    this.screenSenders.forEach((senders, peerId) => {
+      const pc = this.connections.get(peerId);
+      if (pc) {
+        senders.forEach(sender => {
+          try { pc.removeTrack(sender); } catch {}
+        });
+      }
+    });
+    this.screenSenders.clear();
   }
 
+  // --- Microphone Voice Chat ---
+  async startMic(): Promise<MediaStream | null> {
+    if (this.localMicStream) {
+      this.setMicEnabled(true);
+      return this.localMicStream;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+        video: false,
+      });
+      this.localMicStream = stream;
+
+      // Attach mic track to all active peer connections
+      this.connections.forEach((pc, peerId) => {
+        const audioTrack = stream.getAudioTracks()[0];
+        if (audioTrack) {
+          const sender = pc.addTrack(audioTrack, stream);
+          this.micSenders.set(peerId, sender);
+          this.createOffer(peerId);
+        }
+      });
+
+      return stream;
+    } catch (err) {
+      console.warn('Microphone permission denied or unavailable:', err);
+      return null;
+    }
+  }
+
+  setMicEnabled(enabled: boolean): boolean {
+    if (!this.localMicStream) return false;
+    this.localMicStream.getAudioTracks().forEach(t => {
+      t.enabled = enabled;
+    });
+    return enabled;
+  }
+
+  async toggleMic(): Promise<boolean> {
+    if (!this.localMicStream) {
+      const stream = await this.startMic();
+      return !!stream;
+    }
+    const track = this.localMicStream.getAudioTracks()[0];
+    if (!track) return false;
+    track.enabled = !track.enabled;
+    return track.enabled;
+  }
+
+  get isMicOn(): boolean {
+    if (!this.localMicStream) return false;
+    const track = this.localMicStream.getAudioTracks()[0];
+    return !!track && track.enabled;
+  }
+
+  stopMic(): void {
+    this.localMicStream?.getTracks().forEach(t => t.stop());
+    this.localMicStream = null;
+    this.micSenders.forEach((sender, peerId) => {
+      const pc = this.connections.get(peerId);
+      if (pc) {
+        try { pc.removeTrack(sender); } catch {}
+      }
+    });
+    this.micSenders.clear();
+  }
+
+  // --- Peer Connection Handling ---
   private createPeerConnection(peerId: string): RTCPeerConnection {
     const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
 
@@ -78,7 +179,18 @@ export class WebRTCManager {
     };
 
     pc.ontrack = (e) => {
-      this.onTrack(e.streams[0], peerId);
+      const stream = e.streams[0];
+      if (!stream) return;
+      if (e.track.kind === 'video') {
+        this.screenStreamIds.set(peerId, stream.id);
+        this.onTrack(stream, peerId);
+      } else if (stream.getVideoTracks().length > 0 || stream.id === this.screenStreamIds.get(peerId)) {
+        this.onTrack(stream, peerId);
+      } else if (this.onVoiceTrack) {
+        this.onVoiceTrack(stream, peerId);
+      } else {
+        this.onTrack(stream, peerId);
+      }
     };
 
     pc.oniceconnectionstatechange = () => {
@@ -92,10 +204,22 @@ export class WebRTCManager {
       this.setupDataChannel(e.channel, peerId);
     };
 
+    // Attach screen capture stream tracks if active
     if (this.localStream) {
+      const senders: RTCRtpSender[] = [];
       this.localStream.getTracks().forEach(track => {
-        pc.addTrack(track, this.localStream!);
+        senders.push(pc.addTrack(track, this.localStream!));
       });
+      this.screenSenders.set(peerId, senders);
+    }
+
+    // Attach mic voice stream track if active
+    if (this.localMicStream) {
+      const audioTrack = this.localMicStream.getAudioTracks()[0];
+      if (audioTrack) {
+        const sender = pc.addTrack(audioTrack, this.localMicStream);
+        this.micSenders.set(peerId, sender);
+      }
     }
 
     this.connections.set(peerId, pc);
@@ -126,24 +250,40 @@ export class WebRTCManager {
       this.setupDataChannel(channel, peerId);
     }
 
+    // An offer is already in flight: renegotiate after it settles so newly
+    // added tracks (e.g. screen audio) are not silently dropped.
+    if (pc.signalingState !== 'stable') {
+      this.pendingRenegotiation.add(peerId);
+      return;
+    }
+
     try {
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
       this.sendSignal({ type: 'offer', from: this.localId, to: peerId, payload: offer });
     } catch {
-      // Ignore negotiation conflicts
+      // Retry once the current negotiation settles
+      this.pendingRenegotiation.add(peerId);
     }
   }
 
   async handleOffer(peerId: string, offer: RTCSessionDescriptionInit): Promise<void> {
     const pc = this.connections.get(peerId) || this.createPeerConnection(peerId);
     try {
+      if (pc.signalingState !== 'stable') {
+        try {
+          await pc.setLocalDescription({ type: 'rollback' });
+        } catch { /* ignore rollback failure */ }
+      }
       await pc.setRemoteDescription(new RTCSessionDescription(offer));
       await this.flushPendingCandidates(peerId, pc);
 
       const answer = await pc.createAnswer();
       await pc.setLocalDescription(answer);
       this.sendSignal({ type: 'answer', from: this.localId, to: peerId, payload: answer });
+      if (this.pendingRenegotiation.delete(peerId)) {
+        this.createOffer(peerId);
+      }
     } catch {
       // Ignore invalid state during renegotiation
     }
@@ -159,6 +299,9 @@ export class WebRTCManager {
         // Ignore answer state mismatch
       }
     }
+    if (this.pendingRenegotiation.delete(peerId)) {
+      this.createOffer(peerId);
+    }
   }
 
   async handleIceCandidate(peerId: string, candidate: RTCIceCandidateInit): Promise<void> {
@@ -170,7 +313,6 @@ export class WebRTCManager {
         // Ignore failed candidate
       }
     } else {
-      // Buffer candidate until remote description is set
       const queue = this.pendingCandidates.get(peerId) || [];
       queue.push(candidate);
       this.pendingCandidates.set(peerId, queue);
@@ -219,17 +361,26 @@ export class WebRTCManager {
     this.connections.get(peerId)?.close();
     this.connections.delete(peerId);
     this.dataChannels.delete(peerId);
+    this.screenSenders.delete(peerId);
+    this.micSenders.delete(peerId);
+    this.screenStreamIds.delete(peerId);
+    this.pendingRenegotiation.delete(peerId);
   }
 
   replaceTrack(newStream: MediaStream): void {
     this.localStream = newStream;
-    this.connections.forEach((pc) => {
-      const senders = pc.getSenders();
+    this.connections.forEach((pc, peerId) => {
+      const senders = this.screenSenders.get(peerId) || [];
       newStream.getTracks().forEach(track => {
-        const sender = senders.find(s => s.track?.kind === track.kind);
-        if (sender) sender.replaceTrack(track);
-        else pc.addTrack(track, newStream);
+        const existingSender = senders.find(s => s.track?.kind === track.kind);
+        if (existingSender) {
+          existingSender.replaceTrack(track);
+        } else {
+          const newSender = pc.addTrack(track, newStream);
+          senders.push(newSender);
+        }
       });
+      this.screenSenders.set(peerId, senders);
     });
   }
 
@@ -239,8 +390,13 @@ export class WebRTCManager {
 
   destroy(): void {
     this.stopScreenCapture();
+    this.stopMic();
     this.connections.forEach(pc => pc.close());
     this.connections.clear();
     this.dataChannels.clear();
+    this.screenSenders.clear();
+    this.micSenders.clear();
+    this.screenStreamIds.clear();
+    this.pendingRenegotiation.clear();
   }
 }

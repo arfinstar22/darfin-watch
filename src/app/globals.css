@@ -393,6 +393,14 @@ body {
   -webkit-overflow-scrolling: touch;
 }
 
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
 /* Card hover and interactive sheen */
 .card-hover {
   transition: transform 0.25s cubic-bezier(0.2, 0.8, 0.2, 1), border-color 0.25s ease, box-shadow 0.25s ease;
@@ -426,4 +434,68 @@ body {
 .animate-sheet-up {
   animation: sheet-up 0.28s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
+
+/* True Fullscreen & Cinema Mode for Video Player */
+#video-container-player:fullscreen,
+#video-container-player:-webkit-full-screen,
+#video-container-player:-moz-full-screen,
+#video-container-player:-ms-fullscreen,
+.desktop-cinema-fallback,
+.mobile-force-landscape {
+  position: fixed !important;
+  inset: 0 !important;
+  width: 100vw !important;
+  width: 100dvw !important;
+  height: 100vh !important;
+  height: 100dvh !important;
+  max-width: none !important;
+  max-height: none !important;
+  background-color: #000000 !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  z-index: 2147483647 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border-radius: 0 !important;
+  overflow: hidden !important;
+}
+
+#video-container-player:fullscreen video,
+#video-container-player:-webkit-full-screen video,
+#video-container-player:-moz-full-screen video,
+#video-container-player:-ms-fullscreen video,
+.desktop-cinema-fallback video,
+.mobile-force-landscape video {
+  background-color: #000000 !important;
+}
+
+/* Forced Landscape Cinema mode for mobile phone browsers */
+.cinema-rotate-landscape {
+  position: absolute !important;
+  top: 50% !important;
+  left: 50% !important;
+  width: 100vh !important;
+  width: 100dvh !important;
+  height: 100vw !important;
+  height: 100dvw !important;
+  transform: translate(-50%, -50%) rotate(90deg) !important;
+  transform-origin: center center !important;
+  z-index: 20 !important;
+  background: #000000 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  max-width: none !important;
+  max-height: none !important;
+  overflow: hidden !important;
+  touch-action: manipulation !important;
+}
+
+.cinema-rotate-landscape video {
+  width: 100% !important;
+  height: 100% !important;
+  max-width: 100% !important;
+  max-height: 100% !important;
+}
+
 

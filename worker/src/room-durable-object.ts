@@ -8,7 +8,6 @@ interface PeerSession {
 }
 
 interface RoomConfig {
-  password?: string;
   hostId?: string;
   maxPeers: number;
 }
@@ -30,7 +29,6 @@ export class RoomDurableObject {
       return new Response(JSON.stringify({
         peerCount: this.sessions.size,
         maxPeers: this.config.maxPeers,
-        hasPassword: !!this.config.password,
         hostId: this.config.hostId,
       }), { headers: { 'Content-Type': 'application/json' } });
     }
@@ -55,7 +53,6 @@ export class RoomDurableObject {
     const isHost = this.sessions.size === 0 || isHostParam;
     if (isHost && !this.config.hostId) {
       this.config.hostId = peerId;
-      this.config.password = url.searchParams.get('password') || undefined;
     }
 
     const session: PeerSession = {
@@ -153,6 +150,8 @@ export class RoomDurableObject {
         this.config.hostId = newHost.id;
         this.broadcast({ type: 'transfer-host', from: 'system', payload: { newHostId: newHost.id } });
       }
+    } else if (this.sessions.size === 0) {
+      this.config.hostId = undefined;
     }
   }
 
